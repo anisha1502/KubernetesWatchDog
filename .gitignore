@@ -1,0 +1,14 @@
+# Build output
+/watchdog
+/watchdog-k8s
+bin/
+*.exe
+
+# Go test/coverage artifacts
+*.test
+*.out
+
+# Editor / linter temp files
+*.go.*
+*~
+.DS_Store

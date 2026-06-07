@@ -1,0 +1,136 @@
+# Chaos workloads that deliberately reproduce the conditions the watchdog
+# detects. Apply into a throwaway cluster:  kubectl apply -f deploy/chaos.yaml
+# Everything uses the busybox image (already cached by kind) except the
+# intentional bad-image deploy.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: data-eng
+---
+# OOMKilled: a Job whose container balloons memory past a tiny limit. The shell
+# doubles a string until it exceeds 32Mi and the kernel SIGKILLs it (exit 137).
+# With backoffLimit: 2 the Job also eventually goes Failed -> exercises both the
+# OOMKilled pod alert AND the JobBackoffLimitExceeded alert.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: oom-aggregation
+  namespace: data-eng
+spec:
+  backoffLimit: 2
+  template:
+    metadata:
+      labels:
+        app: oom-aggregation
+        spark-role: executor   # makes the watchdog treat it as a Spark executor
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: executor
+          image: busybox:1.36
+          command: ["sh", "-c", "a=x; while true; do a=$a$a; done"]
+          resources:
+            requests:
+              memory: "32Mi"
+            limits:
+              memory: "32Mi"
+---
+# CrashLoopBackOff: a Deployment whose container exits non-zero on startup, so
+# the kubelet restarts it with exponential backoff.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: feature-api
+  namespace: data-eng
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: feature-api
+  template:
+    metadata:
+      labels:
+        app: feature-api
+    spec:
+      containers:
+        - name: api
+          image: busybox:1.36
+          command: ["sh", "-c", "echo starting; sleep 2; echo 'boom: bad config'; exit 1"]
+          resources:
+            requests:
+              memory: "16Mi"
+            limits:
+              memory: "64Mi"
+---
+# ImagePullBackOff: a bad image deploy (tag/registry does not exist).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ingest-clickstream
+  namespace: data-eng
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: ingest-clickstream
+  template:
+    metadata:
+      labels:
+        app: ingest-clickstream
+    spec:
+      containers:
+        - name: ingest
+          image: registry.invalid/ingest:does-not-exist
+---
+# Stuck / long-running pipeline job: sleeps effectively forever. The watchdog
+# flags it once its age exceeds -stuck-job-after (use 30s for a quick demo).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nightly-aggregation
+  namespace: data-eng
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        app: nightly-aggregation
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: worker
+          image: busybox:1.36
+          command: ["sh", "-c", "sleep 100000"]
+          resources:
+            requests:
+              memory: "16Mi"
+            limits:
+              memory: "64Mi"
+---
+# A healthy long-lived pod, so you can confirm the watchdog stays quiet on
+# things that are fine.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: etl-orders-healthy
+  namespace: data-eng
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: etl-orders
+  template:
+    metadata:
+      labels:
+        app: etl-orders
+    spec:
+      containers:
+        - name: etl
+          image: busybox:1.36
+          command: ["sh", "-c", "while true; do echo working; sleep 30; done"]
+          resources:
+            requests:
+              memory: "16Mi"
+            limits:
+              memory: "64Mi"

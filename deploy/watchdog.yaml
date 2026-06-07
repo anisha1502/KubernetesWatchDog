@@ -1,0 +1,110 @@
+# Run the watchdog INSIDE the cluster as a Deployment.
+#
+# Prereqs: build & load the image first (see deploy/Dockerfile), then:
+#   kubectl apply -f deploy/watchdog.yaml
+#   kubectl -n watchdog logs deploy/pipeline-watchdog -f
+#   kubectl -n watchdog port-forward deploy/pipeline-watchdog 9090:9090
+#
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: watchdog
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pipeline-watchdog
+  namespace: watchdog
+---
+# Read-only cluster-wide access to the objects the watchdog observes, plus the
+# metrics.k8s.io API for live memory usage. No write/patch/delete anywhere.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: pipeline-watchdog
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: pipeline-watchdog
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: pipeline-watchdog
+subjects:
+  - kind: ServiceAccount
+    name: pipeline-watchdog
+    namespace: watchdog
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pipeline-watchdog
+  namespace: watchdog
+  labels:
+    app: pipeline-watchdog
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: pipeline-watchdog
+  template:
+    metadata:
+      labels:
+        app: pipeline-watchdog
+    spec:
+      serviceAccountName: pipeline-watchdog
+      containers:
+        - name: watchdog
+          image: pipeline-watchdog:latest
+          imagePullPolicy: IfNotPresent   # use the image loaded into kind
+          args:
+            - "-namespace=data-eng"        # set to "" to watch all namespaces
+            - "-poll=5s"
+            - "-stuck-job-after=30s"
+            - "-metrics-addr=:9090"
+          ports:
+            - name: metrics
+              containerPort: 9090
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              memory: "128Mi"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 9090
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pipeline-watchdog
+  namespace: watchdog
+  labels:
+    app: pipeline-watchdog
+spec:
+  selector:
+    app: pipeline-watchdog
+  ports:
+    - name: metrics
+      port: 9090
+      targetPort: 9090
